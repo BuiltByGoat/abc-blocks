@@ -1,0 +1,112 @@
+/// A-Z drawn as round-nibbed strokes and baked into one signed-distance atlas,
+/// so the letters stay crisp at any size without a font.
+namespace blocks
+
+pub const CELL: u32 = 128
+pub const ATLAS_COLS: u32 = 6
+pub const ATLAS_ROWS: u32 = 5
+pub const ATLAS_W: u32 = CELL * ATLAS_COLS
+pub const ATLAS_H: u32 = CELL * ATLAS_ROWS
+/// Distance in cell units mapped to the full 0..255 range.
+pub const SPREAD: f32 = 0.25
+
+/// Polylines in a 0..4 by 0..6 box (y up), separated by `;`. Each point is two digits.
+pub fn strokes(letter: u32) -> str {
+    match letter % 26 {
+        0 => "00 26 40;12 32"
+        1 => "00 06 26 35 34 23 03;23 33 42 41 30 00"
+        2 => "45 36 16 05 01 10 30 41"
+        3 => "00 06 26 44 42 20 00"
+        4 => "46 06 00 40;03 33"
+        5 => "46 06 00;03 33"
+        6 => "45 36 16 05 01 10 30 41 43 23"
+        7 => "00 06;40 46;03 43"
+        8 => "16 36;26 20;10 30"
+        9 => "46 41 30 10 01"
+        10 => "00 06;46 03 40;"
+        11 => "06 00 40"
+        12 => "00 06 23 46 40"
+        13 => "00 06 40 46"
+        14 => "16 36 45 41 30 10 01 05 16"
+        15 => "00 06 36 45 44 33 03"
+        16 => "16 36 45 41 30 10 01 05 16;22 40"
+        17 => "00 06 36 45 44 33 03;23 40"
+        18 => "45 36 16 05 04 13 33 42 41 30 10 01"
+        19 => "06 46;26 20"
+        20 => "06 01 10 30 41 46"
+        21 => "06 20 46"
+        22 => "06 10 24 30 46"
+        23 => "00 46;06 40"
+        24 => "06 23 46;23 20"
+        _ => "06 46 00 40"
+    }
+}
+
+/// Stroke segments of `letter` as x0,y0,x1,y1 quads in cell units (0..1, y down).
+pub fn segments(letter: u32) -> Vec<f32> {
+    let s = strokes(letter)
+    let out: Vec<f32> = []
+    let have = false
+    let px: f32 = 0.0
+    let py: f32 = 0.0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 59 {
+            have = false
+            i += 1
+        } else if c == 32 {
+            i += 1
+        } else {
+            let x = 0.24 + 0.13 * (c - 48).to_f32()
+            let y = 0.82 - 0.1067 * (s.byte(i + 1) - 48).to_f32()
+            if have {
+                out.push(px)
+                out.push(py)
+                out.push(x)
+                out.push(y)
+            }
+            px = x
+            py = y
+            have = true
+            i += 2
+        }
+    }
+    move out
+}
+
+priv fn segment_distance(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax
+    let dy = by - ay
+    let len = dx * dx + dy * dy
+    let t = if len > 0.0 { std.f32.clamp(((x - ax) * dx + (y - ay) * dy) / len, 0.0, 1.0) } else { 0.0 }
+    let ex = x - ax - dx * t
+    let ey = y - ay - dy * t
+    std.f32.sqrt(ex * ex + ey * ey)
+}
+
+/// Single-channel atlas; 128 is the stroke edge, larger is inside.
+pub fn bake_glyphs() -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled((ATLAS_W * ATLAS_H).to_u64(), 0u8)
+    let nib: f32 = 0.082
+    for letter in 0u32..26 {
+        let segs = segments(letter)
+        let ox = (letter % ATLAS_COLS) * CELL
+        let oy = (letter / ATLAS_COLS) * CELL
+        for row in 0u32..CELL {
+            for col in 0u32..CELL {
+                let x = (col.to_f32() + 0.5) / CELL.to_f32()
+                let y = (row.to_f32() + 0.5) / CELL.to_f32()
+                let d: f32 = 10.0
+                let k: u64 = 0
+                while k < segs.len() {
+                    d = std.f32.min(d, segment_distance(x, y, segs[k], segs[k + 1], segs[k + 2], segs[k + 3]))
+                    k += 4
+                }
+                let v = std.f32.clamp(0.5 - (d - nib) / SPREAD, 0.0, 1.0)
+                px[((oy + row) * ATLAS_W + ox + col).to_u64()] = (v * 255.0).to_u8()
+            }
+        }
+    }
+    move px
+}

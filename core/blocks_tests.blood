@@ -1,0 +1,250 @@
+namespace blocks
+
+priv fn run(mut g: Game, seconds: f32) {
+    for k in 0u32..(seconds * 60.0).to_u32() { g.update(1.0 / 60.0) }
+}
+
+priv fn empty() -> Game {
+    let g = Game.new(5)
+    g.clear_mat()
+    move g
+}
+
+priv fn block_of(g: Game, letter: u32) -> u64 {
+    for i in 0u64..g.world.bodies.len() {
+        let b = g.world.bodies[i]
+        if b.letter == letter && !b.ghost { return i }
+    }
+    999
+}
+
+priv fn tap(mut g: Game, i: u64) {
+    let b = g.world.bodies[i]
+    g.press(b.x, b.y)
+    g.release()
+}
+
+test "gravity brings a block to rest on the floor" {
+    let g = empty()
+    g.add(0, 0.0, 8.0)
+    run(mut g, 3.0)
+    let b = g.world.bodies[0]
+    assert (b.y - HALF).abs() < 0.05
+    assert b.vy.abs() < 0.1
+}
+
+test "a fall reports an impact and queues a wooden clack" {
+    let g = empty()
+    g.add(0, 0.0, 6.0)
+    g.cues.clear()
+    run(mut g, 1.0)
+    let clacks: u32 = 0
+    for c in g.cues { if c.sfx < CLACKS { clacks += 1 } }
+    assert clacks > 0
+}
+
+test "walls keep a thrown block inside the mat" {
+    let g = empty()
+    g.add(0, 0.0, 3.0)
+    g.world.bodies[0].vx = 40.0
+    for k in 0u32..240 {
+        g.update(1.0 / 60.0)
+        assert g.world.bodies[0].x <= g.world.half_width - 0.5
+    }
+}
+
+test "three blocks stack and stay standing" {
+    let g = empty()
+    for k in 0u32..3 { g.add(k, 0.0, 1.0 + 2.01 * k.to_f32()) }
+    run(mut g, 5.0)
+    for k in 0u64..3 {
+        let b = g.world.bodies[k]
+        assert (b.y - (1.0 + 2.0 * k.to_f32())).abs() < 0.12
+        assert b.x.abs() < 0.1 && b.angle.abs() < 0.05
+    }
+}
+
+test "overlapping blocks are pushed apart" {
+    let g = empty()
+    g.add(0, 0.0, 1.0)
+    g.add(1, 1.2, 1.0)
+    run(mut g, 2.0)
+    assert (g.world.bodies[1].x - g.world.bodies[0].x).abs() > 1.9
+}
+
+test "the welcome pyramid holds its shape" {
+    let g = Game.new(1)
+    assert g.world.bodies.len() == 7
+    run(mut g, 5.0)
+    for i in 0u64..4 { assert (g.world.bodies[i].y - 1.0).abs() < 0.1 }
+    for i in 4u64..7 { assert (g.world.bodies[i].y - 3.0).abs() < 0.12 }
+}
+
+test "dragging lifts a block and a throw keeps its speed" {
+    let g = empty()
+    g.add(0, 0.0, 1.0)
+    g.press(0.0, 1.0)
+    g.drag(0.0, 7.0)
+    run(mut g, 0.8)
+    assert g.world.bodies[0].y > 6.0
+    g.drag(6.0, 7.0)
+    run(mut g, 0.05)
+    g.release()
+    assert g.world.bodies[0].vx > 5.0
+}
+
+test "letter tray spawns blocks and caps the mat" {
+    let g = empty()
+    for k in 0u32..40 { g.spawn(k) }
+    assert g.world.bodies.len() == MAX_BLOCKS
+}
+
+test "shake and tumble lifts and spins every block" {
+    let g = Game.new(2)
+    run(mut g, 1.0)
+    g.shake()
+    for b in g.world.bodies { assert b.vy > 5.0 }
+    let spinning: u32 = 0
+    for b in g.world.bodies { if b.spin.abs() > 0.5 { spinning += 1 } }
+    assert spinning > 3
+}
+
+test "clear mat removes every block" {
+    let g = Game.new(2)
+    g.clear_mat()
+    assert g.world.bodies.is_empty()
+}
+
+test "find letter scores the matching block and moves on" {
+    let g = Game.new(7)
+    g.set_mode(MODE_FIND)
+    run(mut g, 2.0)
+    assert g.world.bodies.len() == 6
+    tap(mut g, block_of(g, g.target))
+    assert g.score == 1 && g.stars == 1 && g.done
+    assert !g.particles.is_empty()
+    run(mut g, 2.5)
+    assert !g.done
+    assert g.world.bodies.len() == 6
+    assert block_of(g, g.target) != 999
+}
+
+test "find letter ignores a wrong block" {
+    let g = Game.new(7)
+    g.set_mode(MODE_FIND)
+    run(mut g, 2.0)
+    for i in 0u64..6 {
+        if g.world.bodies[i].letter != g.target {
+            tap(mut g, i)
+            break
+        }
+    }
+    assert g.score == 0 && !g.done
+}
+
+test "spell words completes all twelve words in turn" {
+    let g = Game.new(11)
+    g.set_mode(MODE_SPELL)
+    for n in 0u32..WORD_COUNT {
+        assert g.word_index == n
+        let w = word(n)
+        assert g.slots.len() == w.len()
+        run(mut g, 1.5)
+        for k in 0u64..w.len() {
+            let at = block_of(g, letter_at(w, k))
+            assert at != 999
+            tap(mut g, at)
+            run(mut g, 0.6)
+        }
+        assert g.done
+        assert g.filled() == (1u32 << w.len().to_u32()) - 1
+        g.next_word()
+    }
+    assert g.words_done == WORD_COUNT && g.word_index == 0
+}
+
+test "a finished word advances on its own" {
+    let g = Game.new(11)
+    g.set_mode(MODE_SPELL)
+    run(mut g, 1.5)
+    for k in 0u64..3 {
+        tap(mut g, block_of(g, letter_at("CAT", k)))
+        run(mut g, 0.6)
+    }
+    run(mut g, 4.5)
+    assert g.word_index == 1 && !g.done
+}
+
+priv fn drop_on(mut g: Game, i: u64, slot: u64) {
+    let x = g.slot_x(slot)
+    g.world.bodies[i].x = x
+    g.world.bodies[i].y = SLOT_Y - 0.4
+    g.press(x, SLOT_Y - 0.4)
+    g.drag(x, SLOT_Y + 0.6)
+    g.drag(x, SLOT_Y - 0.4)
+    g.release()
+}
+
+test "a dragged block snaps only into a matching slot" {
+    let g = Game.new(11)
+    g.set_mode(MODE_SPELL)
+    let c = block_of(g, letter_at("CAT", 0))
+    drop_on(mut g, c, 1)
+    assert g.filled() == 0
+    g.world.bodies[c].vx = 0.0
+    drop_on(mut g, c, 0)
+    assert g.filled() == 1
+    run(mut g, 0.6)
+    assert (g.world.bodies[c].x - g.slot_x(0)).abs() < 0.01
+    assert (g.world.bodies[c].y - SLOT_Y).abs() < 0.01
+}
+
+test "camera unprojects what it projects" {
+    let cam = Camera.new(2.4)
+    let (nx, ny) = cam.project(3.0, 4.0, 1.0)
+    let (x, y) = cam.unproject(nx, ny, 1.0)
+    assert (x - 3.0).abs() < 0.01 && (y - 4.0).abs() < 0.01
+}
+
+test "the block mesh is closed and indexed in range" {
+    let m = block_mesh()
+    let verts = (m.verts.len() / 6).to_u32()
+    assert m.idx.len() == (6 * 2 + 12 * 2 + 8) * 3
+    for i in m.idx { assert i < verts }
+}
+
+test "every letter has its own strokes in the atlas" {
+    let px = bake_glyphs()
+    for letter in 0u32..26 {
+        assert segments(letter).len() >= 8
+        let lit: u64 = 0
+        let ox = (letter % ATLAS_COLS) * CELL
+        let oy = (letter / ATLAS_COLS) * CELL
+        for row in 0u32..CELL {
+            for col in 0u32..CELL {
+                if px[((oy + row) * ATLAS_W + ox + col).to_u64()] > 128 { lit += 1 }
+            }
+        }
+        assert lit > 900
+    }
+}
+
+test "every effect is audible, finite and unclipped" {
+    for id in 0..SFX_COUNT {
+        let top: f32 = 0.0
+        for x in effect(id) {
+            assert std.f32.is_finite(x)
+            top = std.f32.max(top, x.abs())
+        }
+        assert top > 0.1 && top < 1.0
+    }
+}
+
+test "every word is spelled with capital letters" {
+    for i in 0u32..WORD_COUNT {
+        let w = word(i)
+        assert w.len() == 3 || w.len() == 4
+        for k in 0u64..w.len() { assert letter_at(w, k) < 26 }
+        assert !clue(i).is_empty()
+    }
+}

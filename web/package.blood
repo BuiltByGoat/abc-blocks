@@ -1,0 +1,9 @@
+/// `blocks.web`: WebAssembly surface. GL and page imports, shaders, drawing, exports.
+Package {
+    name: "blocks.web"
+    deps: [Dep { name: "blocks" }]
+    ffi: Ffi {
+        symbols: ["abc_*", "gl_*", "host_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

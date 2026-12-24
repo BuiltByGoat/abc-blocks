@@ -1,0 +1,90 @@
+/// The chamfered wooden block: six inset faces, twelve bevel strips and eight corners.
+/// One vertex is 6 floats: position and normal.
+namespace blocks
+
+pub const CHAMFER: f32 = 0.14
+
+pub struct Mesh { pub verts: Vec<f32>, pub idx: Vec<u32> }
+
+priv fn Mesh.vert(mut m: Mesh, p: [f32; 3], n: [f32; 3]) -> u32 {
+    let at = (m.verts.len() / 6).to_u32()
+    for x in [p[0], p[1], p[2], n[0], n[1], n[2]] { m.verts.push(x) }
+    at
+}
+
+priv fn Mesh.tri(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.idx.push(a)
+    m.idx.push(b)
+    m.idx.push(c)
+}
+
+/// A corner point of the block that belongs to the face on `axis`.
+priv fn corner(signs: [f32; 3], axis: u64) -> [f32; 3] {
+    let inner = HALF - CHAMFER
+    let p: [f32; 3] = [signs[0] * inner, signs[1] * inner, signs[2] * inner]
+    p[axis] = signs[axis] * HALF
+    p
+}
+
+priv fn normal(signs: [f32; 3], axis: u64) -> [f32; 3] {
+    let n: [f32; 3] = [0.0, 0.0, 0.0]
+    n[axis] = signs[axis]
+    n
+}
+
+priv fn signs_with(axis: u64, s: f32, u: f32, v: f32) -> [f32; 3] {
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    out[axis] = s
+    out[(axis + 1) % 3] = u
+    out[(axis + 2) % 3] = v
+    out
+}
+
+pub fn block_mesh() -> Mesh {
+    let m = Mesh { verts: [], idx: [] }
+    let ends: [f32; 2] = [-1.0, 1.0]
+    for axis in 0u64..3 {
+        for s in ends {
+            // Flat face.
+            let q: Vec<u32> = []
+            for uv in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let at = signs_with(axis, s, uv.0, uv.1)
+                q.push(m.vert(corner(at, axis), normal(at, axis)))
+            }
+            m.tri(q[0], q[1], q[2])
+            m.tri(q[0], q[2], q[3])
+        }
+    }
+    // Bevels along the four edges parallel to each axis.
+    for axis in 0u64..3 {
+        let a = (axis + 1) % 3
+        let b = (axis + 2) % 3
+        for sa in ends {
+            for sb in ends {
+                let q: Vec<u32> = []
+                for end in [(-1.0f32, 0u32), (1.0, 0), (1.0, 1), (-1.0, 1)] {
+                    let at: [f32; 3] = [0.0, 0.0, 0.0]
+                    at[axis] = end.0
+                    at[a] = sa
+                    at[b] = sb
+                    let face = if end.1 == 0 { a } else { b }
+                    q.push(m.vert(corner(at, face), normal(at, face)))
+                }
+                m.tri(q[0], q[1], q[2])
+                m.tri(q[0], q[2], q[3])
+            }
+        }
+    }
+    for x in ends {
+        for y in ends {
+            for z in ends {
+                let at: [f32; 3] = [x, y, z]
+                let a = m.vert(corner(at, 0), normal(at, 0))
+                let b = m.vert(corner(at, 1), normal(at, 1))
+                let c = m.vert(corner(at, 2), normal(at, 2))
+                m.tri(a, b, c)
+            }
+        }
+    }
+    move m
+}

@@ -1,0 +1,76 @@
+/// Every sound, synthesized at start-up as mono samples.
+namespace blocks
+
+pub const RATE: u32 = 44100
+pub const SFX_CLACK_0: u32 = 0
+pub const SFX_CLACK_2: u32 = 2
+pub const CLACKS: u32 = 4
+pub const SFX_POP: u32 = 4
+pub const SFX_SNAP: u32 = 5
+pub const SFX_CHIME: u32 = 6
+pub const SFX_BONK: u32 = 7
+pub const SFX_COUNT: u32 = 8
+
+priv const TAU: f32 = 6.2831853
+
+/// A decaying sine whose pitch glides from `f0` to `f1`, mixed in from `at` seconds.
+priv fn tone(mut out: Vec<f32>, at: f32, f0: f32, f1: f32, decay: f32, gain: f32) {
+    let start = (at * RATE.to_f32()).to_u64()
+    let phase: f32 = 0.0
+    let n = out.len()
+    for i in start..n {
+        let t = (i - start).to_f32() / RATE.to_f32()
+        let env = std.f32.exp(-t * decay) * std.f32.min(1.0, t * 900.0)
+        let f = f1 + (f0 - f1) * std.f32.exp(-t * 30.0)
+        phase = std.f32.fract(phase + f / RATE.to_f32())
+        out[i] += std.f32.sin(phase * TAU) * env * gain
+    }
+}
+
+/// A short filtered noise tick: the dry edge of wood on wood.
+priv fn knock(mut out: Vec<f32>, mut rng: Rng, gain: f32, bright: f32, decay: f32) {
+    let low: f32 = 0.0
+    let n = std.num.min(out.len(), 2000)
+    for i in 0u64..n {
+        let t = i.to_f32() / RATE.to_f32()
+        low += (rng.range(-1.0, 1.0) - low) * bright
+        out[i] += low * std.f32.exp(-t * decay) * gain
+    }
+}
+
+pub fn effect(id: u32) -> Vec<f32> {
+    let seconds: f32 = if id == SFX_CHIME { 1.1 } else { 0.22 }
+    let out: Vec<f32> = Vec.filled((seconds * RATE.to_f32()).to_u64(), 0.0)
+    let rng = Rng.new(91 + id)
+    if id < CLACKS {
+        let base: f32 = match id {
+            0 => 410.0
+            1 => 520.0
+            2 => 640.0
+            _ => 470.0
+        }
+        tone(mut out, 0.0, base * 1.15, base, 42.0, 0.42)
+        tone(mut out, 0.0, base * 2.76, base * 2.71, 70.0, 0.2)
+        tone(mut out, 0.0, base * 5.4, base * 5.4, 130.0, 0.08)
+        knock(mut out, mut rng, 0.34, 0.55, 260.0)
+    } else if id == SFX_POP {
+        tone(mut out, 0.0, 240.0, 760.0, 28.0, 0.5)
+    } else if id == SFX_SNAP {
+        knock(mut out, mut rng, 0.5, 0.8, 500.0)
+        tone(mut out, 0.0, 1500.0, 1250.0, 60.0, 0.35)
+        tone(mut out, 0.035, 2100.0, 1900.0, 70.0, 0.25)
+    } else if id == SFX_CHIME {
+        let notes: [f32; 5] = [523.25, 659.25, 783.99, 1046.5, 1318.5]
+        for k in 0u64..5 {
+            let at = 0.085 * k.to_f32()
+            tone(mut out, at, notes[k], notes[k], 4.5, 0.17)
+            tone(mut out, at, notes[k] * 3.0, notes[k] * 3.0, 14.0, 0.025)
+        }
+    } else {
+        tone(mut out, 0.0, 250.0, 150.0, 22.0, 0.45)
+    }
+    // Fade the tail so playback never clicks.
+    let n = out.len()
+    for i in 0u64..400 { out[n - 1 - i] *= i.to_f32() / 400.0 }
+    move out
+}

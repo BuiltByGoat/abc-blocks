@@ -1,0 +1,510 @@
+/// Modes, pointer play, scoring and celebration particles around the physics world.
+namespace blocks
+
+pub const MODE_STACK: u32 = 0
+pub const MODE_FIND: u32 = 1
+pub const MODE_SPELL: u32 = 2
+pub const MAX_BLOCKS: u64 = 30
+pub const COLORS: u32 = 6
+pub const SLOT_Y: f32 = 8.6
+pub const SLOT_GAP: f32 = 2.5
+pub const SNAP: f32 = 1.7
+
+@derive(Copy)
+pub struct Cue { pub sfx: u32, pub gain: f32, pub rate: f32, pub pan: f32 }
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub vx: f32
+    pub vy: f32
+    pub angle: f32
+    pub spin: f32
+    pub size: f32
+    pub life: f32
+    pub color: u32
+    pub star: bool
+}
+
+@derive(Copy)
+struct Flight { id: u32, slot: u64, t: f32, x: f32, y: f32, angle: f32 }
+
+pub struct Game {
+    pub world: World
+    pub rng: Rng
+    pub mode: u32
+    pub particles: Vec<Particle>
+    pub cues: Vec<Cue>
+    /// Phrases waiting to be spoken.
+    pub speech: Vec<str>
+    pub target: u32
+    pub score: u32
+    pub stars: u32
+    pub words_done: u32
+    pub word_index: u32
+    /// Block id in each slot, 0 while empty.
+    pub slots: Vec<u32>
+    pub done: bool
+    /// Seconds until Find Letter or Spell Words moves on; negative when idle.
+    pub wait: f32
+    flights: Vec<Flight>
+    grab: u32
+    grab_dx: f32
+    grab_dy: f32
+    px: f32
+    py: f32
+    travel: f32
+    held_t: f32
+    clack_cool: f32
+    next_id: u32
+    acc: f32
+    pub time: f32
+}
+
+pub fn Game.new(seed: u32) -> Game {
+    let g = Game {
+        world: World.new(14.0), rng: Rng.new(seed), mode: MODE_STACK, particles: [], cues: [], speech: []
+        target: 0, score: 0, stars: 0, words_done: 0, word_index: 0, slots: [], done: false, wait: -1.0
+        flights: [], grab: 0, grab_dx: 0.0, grab_dy: 0.0, px: 0.0, py: 0.0, travel: 0.0, held_t: 0.0
+        clack_cool: 0.0, next_id: 1, acc: 0.0, time: 0.0
+    }
+    g.welcome()
+    move g
+}
+
+pub fn Game.cue(mut g: Game, sfx: u32, gain: f32, rate: f32, x: f32) {
+    g.cues.push(Cue { sfx, gain, rate, pan: std.f32.clamp(x / 16.0, -0.8, 0.8) })
+}
+
+priv fn Game.say(mut g: Game, move text: str) { g.speech.push(move text) }
+
+pub fn Game.add(mut g: Game, letter: u32, x: f32, y: f32) -> u32 {
+    let id = g.next_id
+    g.next_id += 1
+    g.world.bodies.push(Body.new(id, letter % 26, letter % COLORS, x, y))
+    id
+}
+
+pub fn Game.index_of(g: Game, id: u32) -> Option<u64> {
+    for i in 0u64..g.world.bodies.len() {
+        if g.world.bodies[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Game.remove(mut g: Game, at: u64) {
+    let kept: Vec<Body> = []
+    for i in 0u64..g.world.bodies.len() {
+        if i != at { kept.push(g.world.bodies[i]) }
+    }
+    g.world.bodies = move kept
+}
+
+/// The starting pyramid: G O A T underneath, A B C on top.
+pub fn Game.welcome(mut g: Game) {
+    g.world.clear()
+    for k in 0u64..4 {
+        g.add(letter_at("GOAT", k), -3.15 + 2.1 * k.to_f32(), 1.0)
+    }
+    for k in 0u64..3 {
+        g.add(letter_at("ABC", k), -2.1 + 2.1 * k.to_f32(), 3.01)
+    }
+}
+
+pub fn Game.set_mode(mut g: Game, mode: u32) {
+    if mode > MODE_SPELL { return }
+    g.mode = mode
+    g.world.clear()
+    g.particles.clear()
+    g.flights.clear()
+    g.slots.clear()
+    g.grab = 0
+    g.done = false
+    g.wait = -1.0
+    g.cue(SFX_POP, 0.6, 1.0, 0.0)
+    if mode == MODE_STACK { g.welcome() }
+    if mode == MODE_FIND { g.start_find() }
+    if mode == MODE_SPELL { g.start_word(g.word_index) }
+}
+
+priv fn Game.spread(g: Game) -> f32 { std.f32.min(g.world.half_width - 1.5, 9.0) }
+
+/// Drops a new block from the letter tray.
+pub fn Game.spawn(mut g: Game, letter: u32) {
+    if g.world.bodies.len() >= MAX_BLOCKS {
+        for i in 0u64..g.world.bodies.len() {
+            if !g.world.bodies[i].held {
+                g.remove(i)
+                break
+            }
+        }
+    }
+    let span = g.spread()
+    let x = g.rng.range(-span, span)
+    let y: f32 = 11.0
+    // Never drop inside another block.
+    for b in g.world.bodies {
+        if (b.x - x).abs() < 2.0 && b.y + 2.1 > y { y = b.y + 2.1 }
+    }
+    g.add(letter, x, y)
+    let at = g.world.bodies.len() - 1
+    g.world.bodies[at].spin = g.rng.range(-1.2, 1.2)
+    g.cue(SFX_POP, 0.7, g.rng.range(0.92, 1.12), x)
+    g.say("${letter_name(letter)} is for ${letter_word(letter)}")
+}
+
+pub fn Game.shake(mut g: Game) {
+    for i in 0u64..g.world.bodies.len() {
+        if g.world.bodies[i].ghost { continue }
+        g.world.bodies[i].vx += g.rng.range(-8.0, 8.0)
+        g.world.bodies[i].vy += g.rng.range(10.0, 19.0)
+        g.world.bodies[i].spin += g.rng.range(-7.0, 7.0)
+    }
+    g.cue(SFX_CLACK_0, 0.8, 0.9, 0.0)
+    g.cue(SFX_CLACK_2, 0.6, 1.15, 4.0)
+}
+
+pub fn Game.clear_mat(mut g: Game) {
+    g.world.clear()
+    g.grab = 0
+    g.cue(SFX_POP, 0.7, 0.7, 0.0)
+}
+
+/// Fills an even row of drop positions, shuffled, and drops one block per letter.
+priv fn Game.scatter(mut g: Game, letters: Vec<u32>) {
+    let n = letters.len()
+    let order: Vec<u32> = []
+    for l in letters { order.push(l) }
+    for k in 0u64..n {
+        let j = k + g.rng.below((n - k).to_u32()).to_u64()
+        let t = order[k]
+        order[k] = order[j]
+        order[j] = t
+    }
+    let gap = std.f32.min(3.6, (g.world.half_width * 2.0 - 2.4) / std.f32.max(1.0, n.to_f32() - 1.0))
+    let start = -gap * (n.to_f32() - 1.0) * 0.5
+    for k in 0u64..n {
+        let lift = g.rng.range(0.0, 1.6)
+        g.add(order[k], start + gap * k.to_f32(), 2.2 + lift)
+        let at = g.world.bodies.len() - 1
+        g.world.bodies[at].angle = g.rng.range(-0.25, 0.25)
+    }
+}
+
+priv fn Game.extra_letters(mut g: Game, mut letters: Vec<u32>, count: u64) {
+    let want = letters.len() + count
+    while letters.len() < want {
+        let l = g.rng.below(26)
+        if !letters.contains(l) { letters.push(l) }
+    }
+}
+
+priv fn Game.announce(mut g: Game) {
+    g.say("Find the letter ${letter_name(g.target)}")
+}
+
+pub fn Game.repeat_prompt(mut g: Game) {
+    if g.mode == MODE_FIND { g.announce() }
+    if g.mode == MODE_SPELL { g.say("Spell ${word(g.word_index)}") }
+}
+
+pub fn Game.start_find(mut g: Game) {
+    g.world.clear()
+    let letters: Vec<u32> = []
+    g.extra_letters(mut letters, 6)
+    g.target = letters[g.rng.below(6).to_u64()]
+    g.scatter(letters)
+    g.done = false
+    g.wait = -1.0
+    g.announce()
+}
+
+/// Replaces the found block and picks a new target from what is on the mat.
+priv fn Game.next_target(mut g: Game) {
+    for i in 0u64..g.world.bodies.len() {
+        if g.world.bodies[i].letter == g.target {
+            g.remove(i)
+            break
+        }
+    }
+    let present: Vec<u32> = []
+    for b in g.world.bodies { present.push(b.letter) }
+    let count = present.len()
+    g.extra_letters(mut present, 1)
+    let fresh = present[count]
+    let span = g.spread()
+    g.add(fresh, g.rng.range(-span, span), 9.0)
+    g.target = present[g.rng.below(present.len().to_u32()).to_u64()]
+    g.done = false
+    g.announce()
+}
+
+pub fn Game.slot_x(g: Game, i: u64) -> f32 {
+    SLOT_GAP * (i.to_f32() - (g.slots.len().to_f32() - 1.0) * 0.5)
+}
+
+pub fn Game.start_word(mut g: Game, index: u32) {
+    g.word_index = index % WORD_COUNT
+    let w = word(g.word_index)
+    g.world.clear()
+    g.flights.clear()
+    g.slots.clear()
+    let letters: Vec<u32> = []
+    for k in 0u64..w.len() {
+        g.slots.push(0)
+        letters.push(letter_at(w, k))
+    }
+    g.extra_letters(mut letters, 2)
+    g.scatter(letters)
+    g.done = false
+    g.wait = -1.0
+    g.say("Spell ${w}")
+}
+
+pub fn Game.next_word(mut g: Game) {
+    g.start_word(g.word_index + 1)
+}
+
+pub fn Game.filled(g: Game) -> u32 {
+    let mask: u32 = 0
+    for i in 0u64..g.slots.len() {
+        if g.slots[i] != 0 { mask = mask | (1u32 << i.to_u32()) }
+    }
+    mask
+}
+
+/// The first empty slot wanting `letter`.
+pub fn Game.open_slot(g: Game, letter: u32) -> Option<u64> {
+    let w = word(g.word_index)
+    for i in 0u64..g.slots.len() {
+        if g.slots[i] == 0 && letter_at(w, i) == letter { return .Some(i) }
+    }
+    .None
+}
+
+/// Claims a slot for the block and animates it into place.
+priv fn Game.fly(mut g: Game, at: u64, slot: u64) {
+    let b = g.world.bodies[at]
+    g.slots[slot] = b.id
+    g.world.bodies[at].ghost = true
+    g.world.bodies[at].vx = 0.0
+    g.world.bodies[at].vy = 0.0
+    g.world.bodies[at].spin = 0.0
+    g.flights.push(Flight { id: b.id, slot, t: 0.0, x: b.x, y: b.y, angle: std.f32.atan2(std.f32.sin(b.angle), std.f32.cos(b.angle)) })
+}
+
+priv fn Game.land(mut g: Game, slot: u64) {
+    let x = g.slot_x(slot)
+    g.cue(SFX_SNAP, 0.9, 1.0 + 0.08 * slot.to_f32(), x)
+    g.burst(x, SLOT_Y, 6, true)
+    let w = word(g.word_index)
+    let letter = letter_at(w, slot)
+    let full = true
+    for s in g.slots { if s == 0 { full = false } }
+    if full && g.flights.is_empty() {
+        g.done = true
+        g.words_done += 1
+        g.stars += 3
+        g.wait = 4.0
+        g.cue(SFX_CHIME, 0.9, 1.0, 0.0)
+        g.burst(0.0, SLOT_Y, 90, false)
+        g.burst(0.0, SLOT_Y, 24, true)
+        g.say("${w}! You spelled ${w}!")
+    } else {
+        g.say(letter_name(letter))
+    }
+}
+
+pub fn Game.burst(mut g: Game, x: f32, y: f32, count: u32, star: bool) {
+    for k in 0u32..count {
+        if g.particles.len() >= 240 { break }
+        let a = g.rng.range(0.0, 6.2831853)
+        let v = g.rng.range(3.0, if star { 10.0 } else { 14.0 })
+        g.particles.push(Particle {
+            x: x + g.rng.range(-1.0, 1.0), y: y + g.rng.range(-0.6, 0.6), z: g.rng.range(1.1, 2.0)
+            vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v + 5.0
+            angle: a, spin: g.rng.range(-8.0, 8.0)
+            size: if star { g.rng.range(0.32, 0.65) } else { g.rng.range(0.16, 0.34) }
+            life: g.rng.range(1.4, 2.8), color: g.rng.below(COLORS), star
+        })
+    }
+}
+
+priv fn Game.found(mut g: Game, x: f32, y: f32) {
+    g.done = true
+    g.score += 1
+    g.stars += 1
+    g.wait = 1.8
+    g.cue(SFX_CHIME, 0.9, 1.0, x)
+    g.burst(x, y + 1.0, 70, false)
+    g.burst(x, y + 1.0, 18, true)
+    g.say("Yes! ${letter_name(g.target)} is for ${letter_word(g.target)}")
+}
+
+/// Pointer down at a point on the blocks' front plane.
+pub fn Game.press(mut g: Game, x: f32, y: f32) {
+    g.px = x
+    g.py = y
+    g.travel = 0.0
+    g.held_t = 0.0
+    g.grab = 0
+    if g.world.pick(x, y, 0.15) is .Some(i) {
+        let b = g.world.bodies[i]
+        if b.ghost { return }
+        g.grab = b.id
+        g.grab_dx = b.x - x
+        g.grab_dy = b.y - y
+        g.world.bodies[i].held = true
+        g.cue(SFX_POP, 0.55, 1.2, x)
+    }
+}
+
+pub fn Game.drag(mut g: Game, x: f32, y: f32) {
+    let dx = x - g.px
+    let dy = y - g.py
+    g.travel += std.f32.sqrt(dx * dx + dy * dy)
+    g.px = x
+    g.py = y
+}
+
+/// Pointer up: a short still press is a tap, anything else is a drop or a throw.
+pub fn Game.release(mut g: Game) {
+    let id = g.grab
+    g.grab = 0
+    if id == 0 { return }
+    let .Some(i) = g.index_of(id) else { return }
+    g.world.bodies[i].held = false
+    let b = g.world.bodies[i]
+    let tap = g.travel < 0.35 && g.held_t < 0.45
+    if g.mode == MODE_FIND {
+        if g.done { return }
+        if b.letter == g.target {
+            g.found(b.x, b.y)
+        } else if tap {
+            g.world.bodies[i].vy = 7.0
+            g.world.bodies[i].spin = g.rng.range(-2.0, 2.0)
+            g.cue(SFX_BONK, 0.7, 1.0, b.x)
+            g.say("That is ${letter_name(b.letter)}. Find ${letter_name(g.target)}")
+        }
+    } else if g.mode == MODE_SPELL {
+        if g.done { return }
+        if tap {
+            if g.open_slot(b.letter) is .Some(s) {
+                g.fly(i, s)
+                return
+            }
+            g.world.bodies[i].vy = 7.0
+            g.cue(SFX_BONK, 0.7, 1.0, b.x)
+            g.say(letter_name(b.letter))
+            return
+        }
+        // Magnetic drop: the nearest empty slot that wants this letter.
+        let w = word(g.word_index)
+        for s in 0u64..g.slots.len() {
+            let dx = b.x - g.slot_x(s)
+            let dy = b.y - SLOT_Y
+            if g.slots[s] != 0 || dx * dx + dy * dy > SNAP * SNAP { continue }
+            if letter_at(w, s) == b.letter {
+                g.fly(i, s)
+                return
+            }
+            g.world.bodies[i].vy = 4.0
+            g.world.bodies[i].vx = if dx < 0.0 { -7.0 } else { 7.0 }
+            g.cue(SFX_BONK, 0.7, 1.0, b.x)
+            break
+        }
+    } else if tap {
+        g.world.bodies[i].vy = 8.0
+        g.world.bodies[i].spin = g.rng.range(-3.0, 3.0)
+        g.say("${letter_name(b.letter)} is for ${letter_word(b.letter)}")
+    }
+}
+
+/// Drag spring: steer the held block toward the pointer and ease it upright.
+priv fn Game.pull(mut g: Game) {
+    if g.grab == 0 { return }
+    let .Some(i) = g.index_of(g.grab) else { return }
+    let b = g.world.bodies[i]
+    g.world.bodies[i].vx = std.f32.clamp((g.px + g.grab_dx - b.x) * 18.0, -35.0, 35.0)
+    g.world.bodies[i].vy = std.f32.clamp((g.py + g.grab_dy - b.y) * 18.0, -35.0, 35.0) - GRAVITY * STEP
+    let upright = std.f32.atan2(std.f32.sin(b.angle), std.f32.cos(b.angle))
+    g.world.bodies[i].spin = -upright * 9.0
+}
+
+priv fn Game.fly_step(mut g: Game, dt: f32) {
+    let still: Vec<Flight> = []
+    let landed: Vec<u64> = []
+    for f in g.flights {
+        let t = std.f32.min(1.0, f.t + dt / 0.38)
+        if g.index_of(f.id) is .Some(i) {
+            let e = t * t * (3.0 - 2.0 * t)
+            g.world.bodies[i].x = f.x + (g.slot_x(f.slot) - f.x) * e
+            g.world.bodies[i].y = f.y + (SLOT_Y - f.y) * e + std.f32.sin(e * 3.14159265) * 1.2
+            g.world.bodies[i].angle = f.angle * (1.0 - e)
+        }
+        if t >= 1.0 {
+            landed.push(f.slot)
+        } else {
+            still.push(Flight { t, ..f })
+        }
+    }
+    g.flights = move still
+    for s in landed { g.land(s) }
+}
+
+priv fn Game.confetti_step(mut g: Game, dt: f32) {
+    let alive: Vec<Particle> = []
+    for q in g.particles {
+        let p = q
+        p.life -= dt
+        if p.life <= 0.0 { continue }
+        p.vy -= (if p.star { 7.0 } else { 14.0 }) * dt
+        p.vx *= 1.0 - 1.4 * dt
+        p.vy *= 1.0 - 0.9 * dt
+        p.x += p.vx * dt
+        p.y = std.f32.max(0.1, p.y + p.vy * dt)
+        p.angle += p.spin * dt
+        alive.push(p)
+    }
+    g.particles = move alive
+}
+
+pub fn Game.update(mut g: Game, dt: f32) {
+    let d = std.f32.clamp(dt, 0.0, 0.1)
+    g.time += d
+    if g.grab != 0 { g.held_t += d }
+    g.acc += d
+    g.clack_cool = std.f32.max(0.0, g.clack_cool - d)
+    while g.acc >= STEP {
+        g.acc -= STEP
+        g.pull()
+        g.world.step()
+        let hit = g.world.impact
+        if hit > 2.5 && g.clack_cool <= 0.0 {
+            let gain = std.f32.clamp(hit / 22.0, 0.08, 1.0)
+            let which = SFX_CLACK_0 + g.rng.below(CLACKS)
+            g.cue(which, gain, g.rng.range(0.9, 1.1), g.world.impact_x)
+            g.clack_cool = 0.045
+        }
+    }
+    g.fly_step(d)
+    g.confetti_step(d)
+    if g.wait >= 0.0 {
+        g.wait -= d
+        if g.wait < 0.0 {
+            if g.mode == MODE_FIND { g.next_target() }
+            if g.mode == MODE_SPELL { g.next_word() }
+        }
+    }
+}
+
+/// Room width follows the stage shape; blocks left outside are pulled back in.
+pub fn Game.set_half_width(mut g: Game, half: f32) {
+    g.world.half_width = std.f32.clamp(half, 6.0, 17.0)
+    for i in 0u64..g.world.bodies.len() {
+        let limit = g.world.half_width - 1.0
+        g.world.bodies[i].x = std.f32.clamp(g.world.bodies[i].x, -limit, limit)
+    }
+}

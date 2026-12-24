@@ -1,0 +1,97 @@
+/// What the page may call. One `Stage` lives behind the handle `abc_open` returns.
+namespace blocks.web
+
+struct Stage {
+    game: blocks.Game
+    cam: blocks.Camera
+    view: View
+}
+
+@export("abc_open")
+pub fn open(seed: u32) -> u64 needs { Gl } {
+    let s = Stage { game: blocks.Game.new(seed), cam: blocks.Camera.new(2.4), view: View.new() }
+    std.hot.box_new<Stage>(move s)
+}
+
+@export("abc_resize")
+pub fn resize(h: u64, aspect: f32) {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    s.cam = blocks.Camera.new(aspect)
+    s.game.set_half_width(s.cam.half_width())
+    std.hot.box_put<Stage>(h, move s)
+}
+
+/// `kind` 0 move, 1 down, 2 up; (x, y) in normalised device coordinates.
+@export("abc_pointer")
+pub fn pointer(h: u64, kind: u32, x: f32, y: f32) {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    let (wx, wy) = s.cam.unproject(x, y, 1.0)
+    if kind == 0 { s.game.drag(wx, wy) }
+    if kind == 1 { s.game.press(wx, wy) }
+    if kind == 2 { s.game.release() }
+    std.hot.box_put<Stage>(h, move s)
+}
+
+/// `what` 0 mode (with `arg`), 1 spawn letter `arg`, 2 shake, 3 clear, 4 next word, 5 repeat the prompt.
+@export("abc_command")
+pub fn command(h: u64, what: u32, arg: u32) {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    match what {
+        0 => s.game.set_mode(arg)
+        1 => s.game.spawn(arg)
+        2 => s.game.shake()
+        3 => s.game.clear_mat()
+        4 => s.game.next_word()
+        _ => s.game.repeat_prompt()
+    }
+    std.hot.box_put<Stage>(h, move s)
+}
+
+@export("abc_frame")
+pub fn frame(h: u64, dt: f32) needs { Gl, Page } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    s.game.update(dt)
+    for c in s.game.cues { Page.sfx(c.sfx, c.gain, c.rate, c.pan) }
+    s.game.cues.clear()
+    for line in s.game.speech { Page.say(std.bytes.of_str(line)) }
+    s.game.speech.clear()
+    let g = s.game.world.bodies.len().to_u32()
+    Page.hud(s.game.mode, s.game.score, s.game.stars, s.game.words_done, s.game.target, s.game.filled(), if s.game.done { 1 } else { 0 }, g)
+    let w = blocks.word(s.game.word_index)
+    let c = blocks.clue(s.game.word_index)
+    Page.word(std.bytes.of_str(w), std.bytes.of_str(c))
+    s.view.frame(s.game, s.cam)
+    std.hot.box_put<Stage>(h, move s)
+}
+
+/// Read-only look at block `i` for the page's test hook. `field`: 0/1 screen x/y of its
+/// front face, 2 letter, 3/4 world x/y, 5 ghost. With `slot` set, `i` names a word slot.
+@export("abc_probe")
+pub fn probe(h: u64, i: u32, field: u32, slot: u32) -> f32 {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return 0.0 }
+    let out: f32 = 0.0
+    let at = i.to_u64()
+    if slot != 0 && at < s.game.slots.len() {
+        let (nx, ny) = s.cam.project(s.game.slot_x(at), blocks.SLOT_Y, 1.0)
+        out = if field == 0 { nx } else { ny }
+    } else if slot == 0 && at < s.game.world.bodies.len() {
+        let b = s.game.world.bodies[at]
+        let (nx, ny) = s.cam.project(b.x, b.y, 1.0)
+        out = match field {
+            0 => nx
+            1 => ny
+            2 => b.letter.to_f32()
+            3 => b.x
+            4 => b.y
+            _ => if b.ghost { 1.0 } else { 0.0 }
+        }
+    }
+    std.hot.box_put<Stage>(h, move s)
+    out
+}
+
+@export("abc_sound")
+pub fn sound(slot: u32) needs { Page } {
+    let pcm = blocks.effect(slot)
+    Page.pcm(slot, pcm)
+}

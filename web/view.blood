@@ -1,0 +1,110 @@
+/// Draws the room, shadows, word slots, blocks and confetti.
+namespace blocks.web
+
+pub struct View {
+    block: u32
+    room: u32
+    sprite: u32
+    cube: u32
+    quad: u32
+    glyphs: u32
+}
+
+priv fn build(vs: str, fs: str) -> u32 needs { Gl } { Gl.program(std.bytes.of_str(vs), std.bytes.of_str(fs)) }
+priv fn set(name: str, kind: u32, xs: [f32]) needs { Gl } { Gl.floats(std.bytes.of_str(name), kind, xs) }
+
+pub fn View.new() -> View needs { Gl } {
+    let m = blocks.block_mesh()
+    let corners: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0]
+    let order: [u32; 6] = [0, 1, 2, 0, 2, 3]
+    let px = blocks.bake_glyphs()
+    View {
+        block: build(BLOCK_VS, BLOCK_FS), room: build(ROOM_VS, ROOM_FS), sprite: build(SPRITE_VS, SPRITE_FS)
+        cube: Gl.mesh(m.verts, m.idx, 0), quad: Gl.mesh(corners, order, 1)
+        glyphs: Gl.image(blocks.ATLAS_W, blocks.ATLAS_H, px)
+    }
+}
+
+/// Red, cobalt, sunny yellow, emerald, tangerine and plum.
+priv fn paint(i: u32) -> [f32; 3] {
+    match i % blocks.COLORS {
+        0 => [0.86, 0.22, 0.20]
+        1 => [0.15, 0.39, 0.86]
+        2 => [0.93, 0.66, 0.02]
+        3 => [0.04, 0.60, 0.40]
+        4 => [0.95, 0.43, 0.06]
+        _ => [0.50, 0.27, 0.82]
+    }
+}
+
+priv fn cell(letter: u32) -> [f32; 2] {
+    [(letter % blocks.ATLAS_COLS).to_f32(), (letter / blocks.ATLAS_COLS).to_f32()]
+}
+
+priv fn View.sprite(v: View, kind: f32, at: [f32; 3], size: [f32; 3], color: [f32; 4]) needs { Gl } {
+    set("uKind", 1, [kind])
+    set("uAt", 3, at)
+    set("uSize", 3, size)
+    set("uColor", 4, color)
+    Gl.draw(v.quad)
+}
+
+pub fn View.frame(v: View, g: blocks.Game, cam: blocks.Camera) needs { Gl } {
+    let vp = cam.matrix()
+    let (ex, ey, ez) = cam.eye()
+    Gl.begin()
+
+    Gl.state(true, true, false)
+    Gl.use_program(v.room)
+    set("uVP", 16, vp)
+    for floor in [0.0f32, 1.0] {
+        set("uFloor", 1, [floor])
+        Gl.draw(v.quad)
+    }
+
+    Gl.state(true, false, true)
+    Gl.use_program(v.sprite)
+    set("uVP", 16, vp)
+    for b in g.world.bodies {
+        let height = std.f32.max(0.0, b.y - 1.0)
+        let fade = 1.0 / (1.0 + height * 0.28)
+        v.sprite(1.0, [b.x + 0.75, b.y - 0.55, -4.45], [1.6, 1.6, b.angle], [0.35, 0.18, 0.12, 0.16])
+        v.sprite(0.0, [b.x + 0.3, 0.02, -0.15], [1.45 + height * 0.05, 1.45, 0.0], [0.22, 0.12, 0.12, 0.42 * fade])
+    }
+    if g.mode == blocks.MODE_SPELL {
+        let w = blocks.word(g.word_index)
+        for i in 0u64..g.slots.len() {
+            let letter = blocks.letter_at(w, i)
+            set("uLetter", 2, cell(letter))
+            let ghost: f32 = if g.slots[i] == 0 { 1.0 } else { 0.0 }
+            v.sprite(2.0, [g.slot_x(i), blocks.SLOT_Y, -1.05], [1.2, 1.2, 0.0], [0.70, 0.55, 0.45, ghost])
+        }
+    }
+
+    Gl.state(true, true, false)
+    Gl.use_program(v.block)
+    set("uVP", 16, vp)
+    set("uEye", 3, [ex, ey, ez])
+    for b in g.world.bodies {
+        // A slight turn so each block shows a side, like blocks set down by hand.
+        let yaw = if b.ghost { 0.0 } else { (((b.id * 37) % 7).to_f32() - 3.0) * 0.05 }
+        set("uAt", 3, [b.x, b.y, 0.0])
+        set("uTurn", 2, [b.angle, yaw])
+        let quarter: f32 = 1.5707963
+        set("uUpright", 1, [(b.angle / quarter + 0.5).floor() * quarter])
+        set("uPaint", 3, paint(b.color))
+        set("uLetter", 2, cell(b.letter))
+        Gl.draw(v.cube)
+    }
+
+    Gl.state(false, false, true)
+    Gl.use_program(v.sprite)
+    set("uVP", 16, vp)
+    for p in g.particles {
+        let c = paint(p.color)
+        let alpha = std.f32.min(1.0, p.life * 1.5)
+        let flip = if p.star { 1.0 } else { std.f32.max(0.18, std.f32.cos(p.angle * 2.3).abs()) }
+        let tint: [f32; 4] = if p.star { [1.0, 0.68, 0.08, alpha] } else { [c[0], c[1], c[2], alpha] }
+        v.sprite(if p.star { 4.0 } else { 3.0 }, [p.x, p.y, p.z], [p.size, p.size * flip * (if p.star { 1.0 } else { 0.65 }), p.angle], tint)
+    }
+}

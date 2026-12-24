@@ -1,0 +1,78 @@
+/// The word list for Spell Words and the letter names that get spoken.
+namespace blocks
+
+pub const WORD_COUNT: u32 = 12
+
+pub fn word(i: u32) -> str {
+    match i % WORD_COUNT {
+        0 => "CAT"
+        1 => "DOG"
+        2 => "SUN"
+        3 => "BUS"
+        4 => "HAT"
+        5 => "PIG"
+        6 => "CAR"
+        7 => "FOX"
+        8 => "GOAT"
+        9 => "STAR"
+        10 => "FISH"
+        _ => "BEAR"
+    }
+}
+
+pub fn clue(i: u32) -> str {
+    match i % WORD_COUNT {
+        0 => "Meow!"
+        1 => "Woof!"
+        2 => "Bright in the sky"
+        3 => "Big yellow wheels"
+        4 => "Worn on your head"
+        5 => "Oink!"
+        6 => "Vroom vroom"
+        7 => "Clever forest friend"
+        8 => "Baa!"
+        9 => "Twinkles at night"
+        10 => "Swims in water"
+        _ => "Big furry friend"
+    }
+}
+
+pub fn letter_word(letter: u32) -> str {
+    match letter % 26 {
+        0 => "Apple"
+        1 => "Bear"
+        2 => "Cat"
+        3 => "Dog"
+        4 => "Elephant"
+        5 => "Fish"
+        6 => "Goat"
+        7 => "Hat"
+        8 => "Igloo"
+        9 => "Jump"
+        10 => "Kite"
+        11 => "Lion"
+        12 => "Moon"
+        13 => "Nest"
+        14 => "Owl"
+        15 => "Pig"
+        16 => "Queen"
+        17 => "Rocket"
+        18 => "Sun"
+        19 => "Train"
+        20 => "Umbrella"
+        21 => "Van"
+        22 => "Whale"
+        23 => "Xylophone"
+        24 => "Yarn"
+        _ => "Zebra"
+    }
+}
+
+/// Index 0..25 of the i-th byte of an upper-case word.
+pub fn letter_at(w: str, i: u64) -> u32 { w.byte(i).to_u32() - 65 }
+
+pub fn letter_name(letter: u32) -> str {
+    let abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let i = (letter % 26).to_u64()
+    abc[i..i + 1].clone()
+}

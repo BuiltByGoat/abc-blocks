@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>ABC Block Game</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --ink: #4a2c1d; --wood: #c98d52; --cream: #fff6e4; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #f4dcc0; color: var(--ink);
+  font-family: ui-rounded, "Nunito", "Baloo 2", "Comic Sans MS", system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+body { display: flex; flex-direction: column; height: 100dvh; }
+header { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--cream); border-bottom: 4px solid var(--wood); }
+h1 { margin: 0 auto 0 0; font-size: 22px; white-space: nowrap; }
+button { font: inherit; font-weight: 800; color: var(--ink); background: #fff; border: 2px solid var(--wood); border-radius: 14px;
+  padding: 10px 16px; min-height: 44px; cursor: pointer; box-shadow: 0 3px 0 var(--wood); touch-action: manipulation; }
+button:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--wood); }
+.mode[aria-pressed="true"] { background: #ffcf4d; border-color: #b97a12; box-shadow: 0 3px 0 #b97a12; }
+#score { min-width: 110px; text-align: center; font-weight: 800; font-size: 18px; white-space: nowrap; }
+#score:empty { visibility: hidden; }
+#sound { min-width: 128px; }
+main { position: relative; flex: 1; min-height: 0; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#banner { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); padding: 8px 20px; border-radius: 999px;
+  background: rgba(255, 246, 228, .94); border: 2px solid var(--wood); font-weight: 800; font-size: 18px; white-space: nowrap; pointer-events: none; }
+#banner.yay { background: #ffe48a; font-size: 24px; }
+footer { height: 138px; flex: none; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--cream); border-top: 4px solid var(--wood); }
+.panel { display: flex; align-items: center; justify-content: center; gap: 14px; height: 100%; }
+[hidden] { display: none !important; }
+#tray { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 8px; flex: 1; max-width: 900px; max-height: 100%; overflow-y: auto; padding-bottom: 4px; }
+#tray button { min-height: 48px; padding: 0; font-size: 22px; color: #fff; border-radius: 10px; text-shadow: 0 1px 2px rgba(0,0,0,.35); }
+.acts { display: flex; flex-direction: column; gap: 10px; }
+#target { width: 100px; height: 100px; display: grid; place-items: center; font-size: 68px; font-weight: 900; border-radius: 18px;
+  background: #fff; border: 7px solid #dc3833; color: #dc3833; box-shadow: 0 5px 0 var(--wood); }
+.big { font-size: 24px; font-weight: 900; }
+.sub { font-size: 16px; opacity: .8; }
+#word { font-size: 46px; font-weight: 900; letter-spacing: 10px; }
+#word span { color: #d8bfa3; } #word span.on { color: #0a9966; }
+#fail { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; font-weight: 800; }
+@media (max-width: 860px) {
+  header { flex-wrap: wrap; gap: 8px; padding: 8px; justify-content: center; }
+  h1 { display: none; }
+  button { padding: 8px 10px; font-size: 14px; }
+  #score { min-width: 0; font-size: 15px; } #sound { min-width: 0; }
+  footer { height: 188px; padding: 8px; }
+  #stack { flex-direction: column; gap: 8px; }
+  #tray { grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 6px; min-height: 0; width: 100%; }
+  #tray button { min-height: 36px; font-size: 18px; box-shadow: 0 2px 0 var(--wood); }
+  .acts { flex-direction: row; }
+  #banner { font-size: 14px; } #banner.yay { font-size: 18px; }
+  #word { font-size: 34px; }
+}
+@media (max-height: 500px) {
+  h1 { display: none; }
+  header { padding: 4px 8px; flex-wrap: nowrap; justify-content: center; }
+  button { min-height: 34px; padding: 4px 10px; font-size: 14px; }
+  footer { height: 112px; padding: 6px 8px; }
+  #stack { flex-direction: row; }
+  #tray { grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 4px; width: auto; }
+  #tray button { min-height: 44px; font-size: 18px; }
+  .acts { flex-direction: column; }
+  #target { width: 76px; height: 76px; font-size: 48px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>ABC Block Game</h1>
+  <button class="mode" data-mode="0" aria-pressed="true">&#129521; Stack &amp; Play</button>
+  <button class="mode" data-mode="1" aria-pressed="false">&#128269; Find Letter</button>
+  <button class="mode" data-mode="2" aria-pressed="false">&#9999;&#65039; Spell Words</button>
+  <div id="score"></div>
+  <button id="sound" aria-pressed="true">&#128266; Sound On</button>
+</header>
+<main>
+  <canvas id="view" aria-label="Playmat with wooden letter blocks"></canvas>
+  <div id="banner" role="status"></div>
+  <div id="fail" hidden></div>
+</main>
+<footer>
+  <div class="panel" id="stack">
+    <div id="tray" aria-label="Letter tray"></div>
+    <div class="acts">
+      <button id="shake">&#127922; Shake &amp; Tumble</button>
+      <button id="clear">&#129529; Clear Mat</button>
+    </div>
+  </div>
+  <div class="panel" id="find" hidden>
+    <div id="target"></div>
+    <div><div class="big" id="findname"></div><div class="sub">Tap the matching wooden block.</div></div>
+    <button id="again">&#128483;&#65039; Say it again</button>
+  </div>
+  <div class="panel" id="spell" hidden>
+    <div id="word"></div>
+    <div><div class="big" id="clue"></div><div class="sub">Tap a letter, or drag it into its box.</div></div>
+    <button id="hear">&#128483;&#65039; Hear it</button>
+    <button id="next">Next word &#10145;&#65039;</button>
+  </div>
+</footer>
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>

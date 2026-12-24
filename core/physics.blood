@@ -1,0 +1,326 @@
+/// Rigid boxes in the upright x/y plane: separating-axis contacts, face clipping and
+/// accumulated impulses with warm starting, so towers of blocks settle and stay put.
+namespace blocks
+
+pub const HALF: f32 = 1.0
+pub const GRAVITY: f32 = -32.0
+pub const STEP: f32 = 1.0 / 120.0
+priv const ITERATIONS: u32 = 12
+priv const FRICTION: f32 = 0.6
+priv const BOUNCE: f32 = 0.22
+priv const SLOP: f32 = 0.01
+/// Contact ids below zero name the static floor and walls.
+priv const FLOOR: i32 = -1
+priv const LEFT: i32 = -2
+priv const RIGHT: i32 = -3
+
+@derive(Copy)
+pub struct Body {
+    pub x: f32
+    pub y: f32
+    pub angle: f32
+    pub vx: f32
+    pub vy: f32
+    pub spin: f32
+    pub letter: u32
+    pub color: u32
+    pub id: u32
+    /// Ghost blocks sit in word slots or fly to them: no gravity, no collisions.
+    pub ghost: bool
+    pub held: bool
+}
+
+pub fn Body.new(id: u32, letter: u32, color: u32, x: f32, y: f32) -> Body {
+    Body { x, y, angle: 0.0, vx: 0.0, vy: 0.0, spin: 0.0, letter, color, id, ghost: false, held: false }
+}
+
+@derive(Copy)
+struct Contact {
+    a: i32
+    b: i32
+    feature: u32
+    px: f32
+    py: f32
+    /// Normal from a to b.
+    nx: f32
+    ny: f32
+    depth: f32
+    pn: f32
+    pt: f32
+    mass_n: f32
+    mass_t: f32
+    bias: f32
+}
+
+@derive(Copy)
+struct Shape { x: f32, y: f32, angle: f32, hw: f32, hh: f32 }
+
+pub struct World {
+    pub bodies: Vec<Body>
+    contacts: Vec<Contact>
+    pub half_width: f32
+    /// Fastest new impact of the last step, for the wooden clack.
+    pub impact: f32
+    pub impact_x: f32
+}
+
+pub fn World.new(half_width: f32) -> World {
+    World { bodies: [], contacts: [], half_width, impact: 0.0, impact_x: 0.0 }
+}
+
+pub fn World.clear(mut w: World) {
+    w.bodies.clear()
+    w.contacts.clear()
+}
+
+priv fn World.shape(w: World, i: i32) -> Shape {
+    if i == FLOOR { return Shape { x: 0.0, y: -10.0, angle: 0.0, hw: 200.0, hh: 10.0 } }
+    if i == LEFT { return Shape { x: -w.half_width - 10.0, y: 50.0, angle: 0.0, hw: 10.0, hh: 80.0 } }
+    if i == RIGHT { return Shape { x: w.half_width + 10.0, y: 50.0, angle: 0.0, hw: 10.0, hh: 80.0 } }
+    let b = w.bodies[i.to_u64()]
+    Shape { x: b.x, y: b.y, angle: b.angle, hw: HALF, hh: HALF }
+}
+
+@derive(Copy)
+struct Vert { x: f32, y: f32, feature: u32 }
+
+/// Keeps the part of segment `p`,`q` on the inner side of the line dot(n, v) <= off.
+priv fn clip(p: Vert, q: Vert, nx: f32, ny: f32, off: f32, tag: u32) -> (Vert, Vert, bool) {
+    let d0 = nx * p.x + ny * p.y - off
+    let d1 = nx * q.x + ny * q.y - off
+    if d0 > 0.0 && d1 > 0.0 { return (p, q, false) }
+    if d0 <= 0.0 && d1 <= 0.0 { return (p, q, true) }
+    let t = d0 / (d0 - d1)
+    let m = Vert { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t, feature: tag }
+    if d0 > 0.0 { (m, q, true) } else { (p, m, true) }
+}
+
+/// Appends up to two contact points between shapes `a` and `b`.
+priv fn collide(a: Shape, b: Shape, ia: i32, ib: i32, mut out: Vec<Contact>) {
+    let (sa, ca) = std.f32.sin_cos(a.angle)
+    let (sb, cb) = std.f32.sin_cos(b.angle)
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    // Candidate face normals: a's x and y, then b's x and y.
+    let axes: [f32; 8] = [ca, sa, -sa, ca, cb, sb, -sb, cb]
+    let best: f32 = -1000000.0
+    let axis: u64 = 0
+    let nx: f32 = 0.0
+    let ny: f32 = 0.0
+    for k in 0u64..4 {
+        let x = axes[k * 2]
+        let y = axes[k * 2 + 1]
+        let ra = a.hw * (x * ca + y * sa).abs() + a.hh * (-x * sa + y * ca).abs()
+        let rb = b.hw * (x * cb + y * sb).abs() + b.hh * (-x * sb + y * cb).abs()
+        let along = x * dx + y * dy
+        let sep = along.abs() - ra - rb
+        if sep > 0.0 { return }
+        // Prefer earlier axes so resting contacts do not flip between frames.
+        if sep > best + 0.005 {
+            best = sep
+            axis = k
+            let sign: f32 = if along < 0.0 { -1.0 } else { 1.0 }
+            nx = x * sign
+            ny = y * sign
+        }
+    }
+    let a_is_ref = axis < 2
+    let r = if a_is_ref { a } else { b }
+    let inc = if a_is_ref { b } else { a }
+    // Reference normal pointing from the reference box toward the incident box.
+    let fx = if a_is_ref { nx } else { -nx }
+    let fy = if a_is_ref { ny } else { -ny }
+    let (sr, cr) = std.f32.sin_cos(r.angle)
+    let (si, ci) = std.f32.sin_cos(inc.angle)
+    let on_x = (fx * cr + fy * sr).abs() > 0.7
+    let front = if on_x { r.hw } else { r.hh }
+    let side = if on_x { r.hh } else { r.hw }
+    let tx = -fy
+    let ty = fx
+    // Incident face: the one of `inc` most opposed to the reference normal.
+    let lx = fx * ci + fy * si
+    let ly = -fx * si + fy * ci
+    let p: Vert = Vert { x: 0.0, y: 0.0, feature: 1 }
+    let q: Vert = Vert { x: 0.0, y: 0.0, feature: 2 }
+    if lx.abs() > ly.abs() {
+        let s: f32 = if lx > 0.0 { -1.0 } else { 1.0 }
+        let face: u32 = if lx > 0.0 { 0 } else { 4 }
+        p = Vert { x: inc.x + ci * s * inc.hw - si * inc.hh, y: inc.y + si * s * inc.hw + ci * inc.hh, feature: face + 1 }
+        q = Vert { x: inc.x + ci * s * inc.hw + si * inc.hh, y: inc.y + si * s * inc.hw - ci * inc.hh, feature: face + 2 }
+    } else {
+        let s: f32 = if ly > 0.0 { -1.0 } else { 1.0 }
+        let face: u32 = if ly > 0.0 { 8 } else { 12 }
+        p = Vert { x: inc.x - si * s * inc.hh + ci * inc.hw, y: inc.y + ci * s * inc.hh + si * inc.hw, feature: face + 1 }
+        q = Vert { x: inc.x - si * s * inc.hh - ci * inc.hw, y: inc.y + ci * s * inc.hh - si * inc.hw, feature: face + 2 }
+    }
+    let mid = tx * r.x + ty * r.y
+    let (p1, q1, ok1) = clip(p, q, tx, ty, mid + side, 17)
+    if !ok1 { return }
+    let (p2, q2, ok2) = clip(p1, q1, -tx, -ty, -mid + side, 18)
+    if !ok2 { return }
+    let face_off = fx * r.x + fy * r.y + front
+    for v in [p2, q2] {
+        let sep = fx * v.x + fy * v.y - face_off
+        if sep <= 0.0 {
+            out.push(Contact {
+                a: ia, b: ib, feature: v.feature + axis.to_u32() * 32
+                px: v.x - fx * sep, py: v.y - fy * sep, nx, ny, depth: -sep
+                pn: 0.0, pt: 0.0, mass_n: 0.0, mass_t: 0.0, bias: 0.0
+            })
+        }
+    }
+}
+
+priv fn World.gather(w: World) -> Vec<Contact> {
+    let out: Vec<Contact> = []
+    let n = w.bodies.len()
+    for i in 0u64..n {
+        let b = w.bodies[i]
+        if b.ghost { continue }
+        let reach = HALF * 1.45
+        if b.y - reach < 0.0 { collide(w.shape(FLOOR), w.shape(i.to_i32()), FLOOR, i.to_i32(), mut out) }
+        if b.x - reach < -w.half_width { collide(w.shape(LEFT), w.shape(i.to_i32()), LEFT, i.to_i32(), mut out) }
+        if b.x + reach > w.half_width { collide(w.shape(RIGHT), w.shape(i.to_i32()), RIGHT, i.to_i32(), mut out) }
+        for j in i + 1..n {
+            let c = w.bodies[j]
+            if c.ghost { continue }
+            if (c.x - b.x).abs() > reach * 2.0 || (c.y - b.y).abs() > reach * 2.0 { continue }
+            collide(w.shape(i.to_i32()), w.shape(j.to_i32()), i.to_i32(), j.to_i32(), mut out)
+        }
+    }
+    move out
+}
+
+priv const INV_MASS: f32 = 1.0
+/// A 2x2 block of unit mass: I = (w^2 + h^2) / 12.
+priv const INV_INERTIA: f32 = 1.5
+
+priv fn World.inverse(w: World, i: i32) -> (f32, f32) {
+    if i < 0 { (0.0, 0.0) } else { (INV_MASS, INV_INERTIA) }
+}
+
+/// Velocity of body `i` at world point (x, y).
+priv fn World.velocity_at(w: World, i: i32, x: f32, y: f32) -> (f32, f32) {
+    if i < 0 { return (0.0, 0.0) }
+    let b = w.bodies[i.to_u64()]
+    (b.vx - b.spin * (y - b.y), b.vy + b.spin * (x - b.x))
+}
+
+priv fn World.push(mut w: World, i: i32, x: f32, y: f32, px: f32, py: f32) {
+    if i < 0 { return }
+    let k = i.to_u64()
+    let b = w.bodies[k]
+    w.bodies[k].vx = b.vx + px * INV_MASS
+    w.bodies[k].vy = b.vy + py * INV_MASS
+    w.bodies[k].spin = b.spin + ((x - b.x) * py - (y - b.y) * px) * INV_INERTIA
+}
+
+priv fn World.effective(w: World, c: Contact, dx: f32, dy: f32) -> f32 {
+    let total: f32 = 0.0
+    for i in [c.a, c.b] {
+        let (im, ii) = w.inverse(i)
+        if i < 0 { continue }
+        let b = w.bodies[i.to_u64()]
+        let arm = (c.px - b.x) * dy - (c.py - b.y) * dx
+        total += im + ii * arm * arm
+    }
+    if total > 0.0 { 1.0 / total } else { 0.0 }
+}
+
+/// Advances one fixed step.
+pub fn World.step(mut w: World) {
+    w.impact = 0.0
+    for i in 0u64..w.bodies.len() {
+        if w.bodies[i].ghost { continue }
+        w.bodies[i].vy += GRAVITY * STEP
+        w.bodies[i].vx *= 0.998
+        w.bodies[i].spin *= 0.992
+    }
+    let fresh = w.gather()
+    for k in 0u64..fresh.len() {
+        let c = fresh[k]
+        let known = false
+        for old in w.contacts {
+            if old.a == c.a && old.b == c.b && old.feature == c.feature {
+                c.pn = old.pn
+                c.pt = old.pt
+                known = true
+                break
+            }
+        }
+        let tx = -c.ny
+        let ty = c.nx
+        c.mass_n = w.effective(c, c.nx, c.ny)
+        c.mass_t = w.effective(c, tx, ty)
+        let (ax, ay) = w.velocity_at(c.a, c.px, c.py)
+        let (bx, by) = w.velocity_at(c.b, c.px, c.py)
+        let approach = (bx - ax) * c.nx + (by - ay) * c.ny
+        c.bias = 0.18 / STEP * std.f32.max(0.0, c.depth - SLOP)
+        c.bias = std.f32.min(c.bias, 6.0)
+        if approach < -3.0 { c.bias = std.f32.max(c.bias, -approach * BOUNCE) }
+        if !known && -approach > w.impact {
+            w.impact = -approach
+            w.impact_x = c.px
+        }
+        fresh[k] = c
+    }
+    for c in fresh {
+        let px = c.pn * c.nx - c.pt * c.ny
+        let py = c.pn * c.ny + c.pt * c.nx
+        w.push(c.a, c.px, c.py, -px, -py)
+        w.push(c.b, c.px, c.py, px, py)
+    }
+    for it in 0u32..ITERATIONS {
+        for k in 0u64..fresh.len() {
+            let c = fresh[k]
+            let (ax, ay) = w.velocity_at(c.a, c.px, c.py)
+            let (bx, by) = w.velocity_at(c.b, c.px, c.py)
+            let vn = (bx - ax) * c.nx + (by - ay) * c.ny
+            let pn = std.f32.max(c.pn + (c.bias - vn) * c.mass_n, 0.0)
+            let dn = pn - c.pn
+            fresh[k].pn = pn
+            w.push(c.a, c.px, c.py, -dn * c.nx, -dn * c.ny)
+            w.push(c.b, c.px, c.py, dn * c.nx, dn * c.ny)
+            let tx = -c.ny
+            let ty = c.nx
+            let (ux, uy) = w.velocity_at(c.a, c.px, c.py)
+            let (vx, vy) = w.velocity_at(c.b, c.px, c.py)
+            let vt = (vx - ux) * tx + (vy - uy) * ty
+            let limit = FRICTION * pn
+            let pt = std.f32.clamp(c.pt - vt * c.mass_t, -limit, limit)
+            let dt = pt - c.pt
+            fresh[k].pt = pt
+            w.push(c.a, c.px, c.py, -dt * tx, -dt * ty)
+            w.push(c.b, c.px, c.py, dt * tx, dt * ty)
+        }
+    }
+    w.contacts = move fresh
+    for i in 0u64..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.ghost { continue }
+        let speed = std.f32.sqrt(b.vx * b.vx + b.vy * b.vy)
+        let keep: f32 = if speed > 45.0 { 45.0 / speed } else { 1.0 }
+        w.bodies[i].vx = b.vx * keep
+        w.bodies[i].vy = b.vy * keep
+        w.bodies[i].spin = std.f32.clamp(b.spin, -14.0, 14.0)
+        w.bodies[i].x = std.f32.clamp(b.x + b.vx * keep * STEP, -w.half_width + 0.5, w.half_width - 0.5)
+        w.bodies[i].y = std.f32.max(b.y + b.vy * keep * STEP, 0.5)
+        w.bodies[i].angle = b.angle + b.spin * STEP
+    }
+}
+
+/// Topmost block under the point, newest first.
+pub fn World.pick(w: World, x: f32, y: f32, slack: f32) -> Option<u64> {
+    let n = w.bodies.len()
+    for k in 0u64..n {
+        let i = n - 1 - k
+        let b = w.bodies[i]
+        let (s, c) = std.f32.sin_cos(b.angle)
+        let dx = x - b.x
+        let dy = y - b.y
+        if (dx * c + dy * s).abs() <= HALF + slack && (-dx * s + dy * c).abs() <= HALF + slack {
+            return .Some(i)
+        }
+    }
+    .None
+}

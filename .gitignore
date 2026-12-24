@@ -1,0 +1,7 @@
+.blood/
+build/
+.env*
+.DS_Store
+preview-find.png
+preview-phone.png
+preview-spell-done.png

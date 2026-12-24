@@ -1,0 +1,195 @@
+/// GLSL ES 3.00 sources. Browsers accept nothing else, so shading is the one part not in Blood.
+namespace blocks.web
+
+pub const BLOCK_VS: str = "#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNrm;
+uniform mat4 uVP;
+uniform vec3 uAt;
+uniform vec2 uTurn;
+out vec3 vL, vLN, vN, vW;
+mat3 rz(float a) { float s = sin(a), c = cos(a); return mat3(c, s, 0, -s, c, 0, 0, 0, 1); }
+mat3 ry(float a) { float s = sin(a), c = cos(a); return mat3(c, 0, -s, 0, 1, 0, s, 0, c); }
+void main() {
+  mat3 m = rz(uTurn.x) * ry(uTurn.y);
+  vec3 w = m * aPos + uAt;
+  vL = aPos; vLN = aNrm; vN = m * aNrm; vW = w;
+  gl_Position = uVP * vec4(w, 1.0);
+}
+"
+
+pub const BLOCK_FS: str = "#version 300 es
+precision highp float;
+precision highp sampler2D;
+in vec3 vL, vLN, vN, vW;
+uniform sampler2D uGlyphs;
+uniform vec3 uPaint, uEye;
+uniform vec2 uLetter;
+uniform float uUpright;
+out vec4 o;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.0), f.x), f.y);
+}
+float box(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+void main() {
+  vec3 ln = normalize(vLN), a = abs(ln);
+  vec2 uv; float side;
+  if (a.z >= a.x && a.z >= a.y) { uv = vec2(vL.x * sign(ln.z), vL.y); side = 0.0;
+    // A block that lands on its side still shows its front letter the right way up.
+    float c = cos(uUpright), s = sin(uUpright); uv = vec2(c * uv.x - s * uv.y, s * uv.x + c * uv.y); }
+  else if (a.y >= a.x) { uv = vec2(vL.x, -vL.z * sign(ln.y)); side = 1.0; }
+  else { uv = vec2(-vL.z * sign(ln.x), vL.y); side = 2.0; }
+  float flat_ = smoothstep(0.9, 0.99, max(a.x, max(a.y, a.z)));
+  float seed = uLetter.x * 3.7 + uLetter.y;
+  vec2 g = side == 2.0 ? vec2(length(vL.yz + vec2(1.3, seed * 0.05)) * 7.0, 0.0)
+                       : vec2((vL.y + vL.z * 0.6) * 7.0 + noise(vec2(vL.x * 1.3, seed)) * 2.2, vL.x * 0.8);
+  float ring = 0.5 + 0.5 * sin(g.x * 2.2 + noise(g * 0.7 + seed) * 3.0);
+  vec3 wood = mix(vec3(0.93, 0.76, 0.52), vec3(0.80, 0.58, 0.35), ring * 0.55);
+  wood *= 0.95 + 0.1 * noise(vec2(vL.x * 3.0, (vL.y + vL.z) * 24.0) + seed);
+  vec3 col = wood;
+  float px = fwidth(uv.x) + fwidth(uv.y) + 0.002;
+  // Painted border around a pale panel.
+  float d = box(uv, vec2(0.76), 0.2);
+  float border = (1.0 - smoothstep(-px, px, abs(d + 0.075) - 0.075)) * flat_;
+  float panel = (1.0 - smoothstep(-px, px, d + 0.15)) * flat_;
+  col = mix(col, mix(vec3(1.0, 0.95, 0.83), wood * 1.12, 0.35), panel);
+  col = mix(col, uPaint * (0.93 + 0.07 * ring), border);
+  // Letter, carved a little: a lit lower lip and a shaded upper one.
+  vec2 cell = vec2(0.5 + uv.x * 0.62, 0.5 - uv.y * 0.62);
+  vec2 inside = clamp(cell, 0.02, 0.98);
+  vec2 at = (uLetter + inside) / vec2(6.0, 5.0);
+  vec2 dx = dFdx(cell) / vec2(6.0, 5.0), dy = dFdy(cell) / vec2(6.0, 5.0);
+  float s = textureGrad(uGlyphs, at, dx, dy).r;
+  float up = textureGrad(uGlyphs, at + vec2(0.0, -0.028 / 5.0), dx, dy).r;
+  float dn = textureGrad(uGlyphs, at + vec2(0.0, 0.028 / 5.0), dx, dy).r;
+  float w = max(fwidth(s), 0.01);
+  float keep = panel * step(abs(cell.x - 0.5), 0.48) * step(abs(cell.y - 0.5), 0.48);
+  col = mix(col, vec3(1.0, 0.98, 0.9), smoothstep(0.5 - w, 0.5 + w, up) * keep * 0.8);
+  vec3 ink = uPaint * (dn < 0.5 ? 0.72 : 1.0);
+  col = mix(col, ink, smoothstep(0.5 - w, 0.5 + w, s) * keep);
+  vec3 n = normalize(vN), L = normalize(vec3(-0.45, 0.72, 0.62)), V = normalize(uEye - vW);
+  float diff = max(dot(n, L), 0.0);
+  vec3 amb = mix(vec3(0.50, 0.40, 0.36), vec3(0.66, 0.68, 0.74), n.y * 0.5 + 0.5);
+  col *= amb + vec3(1.0, 0.93, 0.82) * diff * 0.55;
+  col += pow(max(dot(n, normalize(L + V)), 0.0), 40.0) * (0.18 + 0.2 * (1.0 - flat_));
+  // Soft occlusion where a block meets the mat.
+  col *= 0.82 + 0.18 * smoothstep(0.0, 0.7, vW.y);
+  o = vec4(col, 1.0);
+}
+"
+
+pub const ROOM_VS: str = "#version 300 es
+precision highp float;
+layout(location=0) in vec2 aP;
+uniform mat4 uVP;
+uniform float uFloor;
+out vec3 vW;
+void main() {
+  vec3 w = uFloor > 0.5 ? vec3(aP.x * 40.0, 0.0, mix(9.0, -4.5, aP.y * 0.5 + 0.5))
+                        : vec3(aP.x * 40.0, (aP.y * 0.5 + 0.5) * 34.0, -4.5);
+  vW = w;
+  gl_Position = uVP * vec4(w, 1.0);
+}
+"
+
+pub const ROOM_FS: str = "#version 300 es
+precision highp float;
+in vec3 vW;
+uniform float uFloor;
+out vec4 o;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 17758.5453); }
+void main() {
+  vec3 col;
+  if (uFloor > 0.5) {
+    vec2 p = vW.xz / 2.6, c = floor(p), f = fract(p) - 0.5;
+    int k = int(mod(c.x + c.y * 2.0, 4.0));
+    col = k == 0 ? vec3(0.55, 0.80, 0.70) : k == 1 ? vec3(0.56, 0.74, 0.90) : k == 2 ? vec3(0.98, 0.84, 0.50) : vec3(0.96, 0.66, 0.56);
+    float puff = 1.0 - pow(max(abs(f.x), abs(f.y)) * 2.0, 4.0);
+    col *= 0.80 + 0.22 * puff;
+    float seam = min(0.5 - abs(f.x), 0.5 - abs(f.y)) * 2.6;
+    float dash = step(0.5, fract((abs(f.x) > abs(f.y) ? vW.z : vW.x) * 2.6));
+    col = mix(col, vec3(1.0, 0.97, 0.9), (1.0 - smoothstep(0.03, 0.06, abs(seam - 0.17))) * dash * 0.9);
+    col += (hash(floor(vW.xz * 22.0)) - 0.5) * 0.035;
+    col *= 0.78 + 0.22 * smoothstep(-4.5, -1.5, vW.z);
+  } else {
+    float y = vW.y;
+    col = mix(vec3(0.95, 0.80, 0.66), vec3(0.99, 0.92, 0.80), smoothstep(0.0, 11.0, y));
+    col += 0.022 * smoothstep(0.45, 0.5, abs(fract(vW.x / 2.2) - 0.5) * 2.0 * 0.5 + 0.25);
+    col += vec3(0.10, 0.08, 0.04) * exp(-dot(vW.xy - vec2(-9.0, 10.0), vW.xy - vec2(-9.0, 10.0)) / 60.0);
+    // Skirting board.
+    if (y < 1.1) col = mix(vec3(0.80, 0.62, 0.45), vec3(0.93, 0.78, 0.60), step(0.95, y));
+    // Little painted stars.
+    vec2 c = floor(vW.xy / 3.1), f = fract(vW.xy / 3.1) - 0.5 - (vec2(hash(c), hash(c + 7.0)) - 0.5) * 0.5;
+    float r = length(f) * 3.1, a = atan(f.x, f.y);
+    float star = 0.2 * (0.72 + 0.28 * cos(a * 5.0));
+    if (y > 1.6) col = mix(col, vec3(1.0, 0.98, 0.9), (1.0 - smoothstep(star - 0.03, star + 0.01, r)) * 0.75);
+    // Bunting.
+    float sag = 13.0 - 0.9 * (1.0 - pow(fract(vW.x / 14.0) * 2.0 - 1.0, 2.0));
+    col = mix(col, vec3(0.55, 0.38, 0.28), 1.0 - smoothstep(0.02, 0.06, abs(y - sag)));
+    float u = fract(vW.x / 1.4), h = sag - y;
+    if (h > 0.0 && h < 1.05 && abs(u - 0.5) < 0.42 * (1.0 - h / 1.05)) {
+      int k = int(mod(floor(vW.x / 1.4), 4.0));
+      col = k == 0 ? vec3(0.91, 0.42, 0.37) : k == 1 ? vec3(0.36, 0.60, 0.90) : k == 2 ? vec3(0.97, 0.75, 0.25) : vec3(0.25, 0.70, 0.55);
+    }
+  }
+  o = vec4(col, 1.0);
+}
+"
+
+pub const SPRITE_VS: str = "#version 300 es
+precision highp float;
+layout(location=0) in vec2 aP;
+uniform mat4 uVP;
+uniform vec3 uAt;
+uniform vec3 uSize;
+uniform float uKind;
+out vec2 vP;
+void main() {
+  float c = cos(uSize.z), s = sin(uSize.z);
+  vP = aP;
+  vec2 q = aP * uSize.xy;
+  vec3 w = uKind < 0.5 ? uAt + vec3(q.x, 0.0, -q.y) : uAt + vec3(c * q.x - s * q.y, s * q.x + c * q.y, 0.0);
+  gl_Position = uVP * vec4(w, 1.0);
+}
+"
+
+/// uKind 0 floor shadow, 1 wall shadow, 2 word slot, 3 confetti, 4 star.
+pub const SPRITE_FS: str = "#version 300 es
+precision highp float;
+precision highp sampler2D;
+in vec2 vP;
+uniform float uKind;
+uniform vec4 uColor;
+uniform vec2 uLetter;
+uniform sampler2D uGlyphs;
+out vec4 o;
+float box(vec2 p, vec2 b, float r) { vec2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+void main() {
+  if (uKind < 1.5) {
+    float d = box(vP, vec2(0.66), 0.3);
+    o = vec4(uColor.rgb, uColor.a * (1.0 - smoothstep(-0.3, 0.34, d)));
+  } else if (uKind < 2.5) {
+    float d = box(vP, vec2(0.94), 0.22);
+    float px = fwidth(vP.x) * 1.2;
+    float inside = 1.0 - smoothstep(-px, px, d);
+    float rim = inside * smoothstep(-0.17 - px, -0.17 + px, d);
+    vec2 cell = vec2(0.5 + vP.x * 0.55, 0.5 - vP.y * 0.55);
+    float s = texture(uGlyphs, (uLetter + clamp(cell, 0.02, 0.98)) / vec2(6.0, 5.0)).r;
+    float ghost = smoothstep(0.47, 0.53, s);
+    vec3 col = mix(vec3(1.0, 0.97, 0.9), vec3(0.72, 0.50, 0.32), rim);
+    col = mix(col, uColor.rgb, ghost * (1.0 - rim));
+    o = vec4(col, inside * mix(0.72, 1.0, rim) * mix(1.0, 0.75, ghost * uColor.a));
+  } else if (uKind < 3.5) {
+    o = vec4(uColor.rgb * (vP.y > 0.0 ? 1.08 : 0.9), uColor.a);
+  } else {
+    float r = length(vP), a = atan(vP.x, vP.y);
+    float k = abs(mod(a + 0.6283185, 1.2566371) - 0.6283185) / 0.6283185;
+    float edge = mix(1.0, 0.46, k);
+    float al = 1.0 - smoothstep(edge - 0.08, edge, r);
+    o = vec4(mix(vec3(1.0, 0.96, 0.6), uColor.rgb, smoothstep(0.1, 0.8, r)), al * uColor.a);
+  }
+}
+"

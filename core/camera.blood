@@ -1,0 +1,75 @@
+/// The fixed playroom camera: a gentle downward look so block tops and the mat both show.
+namespace blocks
+
+pub const FOV: f32 = 0.42
+pub const TILT: f32 = 0.27
+/// World height the stage must always show, floor apron included.
+priv const TALL: f32 = 13.6
+priv const MID: f32 = 5.3
+
+@derive(Copy)
+pub struct Camera { pub aspect: f32, pub dist: f32 }
+
+pub fn Camera.new(aspect: f32) -> Camera {
+    let a = std.f32.clamp(aspect, 0.35, 4.0)
+    let t = std.f32.tan(FOV * 0.5)
+    let tall = std.f32.max(TALL, 13.0 / a)
+    Camera { aspect: a, dist: tall * 0.5 / t }
+}
+
+/// Half the playmat width that fits on screen.
+pub fn Camera.half_width(c: Camera) -> f32 {
+    std.f32.clamp(c.dist * std.f32.tan(FOV * 0.5) * c.aspect - 0.4, 6.0, 17.0)
+}
+
+pub fn Camera.eye(c: Camera) -> (f32, f32, f32) {
+    let (s, co) = std.f32.sin_cos(TILT)
+    (0.0, MID + s * c.dist, co * c.dist)
+}
+
+/// World point to normalised device x/y.
+pub fn Camera.project(c: Camera, x: f32, y: f32, z: f32) -> (f32, f32) {
+    let (s, co) = std.f32.sin_cos(TILT)
+    let (ex, ey, ez) = c.eye()
+    let rx = x - ex
+    let ry = y - ey
+    let rz = z - ez
+    let depth = -ry * s - rz * co
+    let t = std.f32.tan(FOV * 0.5)
+    (rx / (depth * t * c.aspect), (ry * co - rz * s) / (depth * t))
+}
+
+/// Where the ray through (nx, ny) meets the plane z = `plane`.
+pub fn Camera.unproject(c: Camera, nx: f32, ny: f32, plane: f32) -> (f32, f32) {
+    let (s, co) = std.f32.sin_cos(TILT)
+    let (ex, ey, ez) = c.eye()
+    let t = std.f32.tan(FOV * 0.5)
+    let dx = nx * t * c.aspect
+    let dy = -s + ny * t * co
+    let dz = -co - ny * t * s
+    let k = (plane - ez) / dz
+    (ex + dx * k, ey + dy * k)
+}
+
+/// Column-major view-projection matrix for the shaders.
+pub fn Camera.matrix(c: Camera) -> Vec<f32> {
+    let (s, co) = std.f32.sin_cos(TILT)
+    let (ex, ey, ez) = c.eye()
+    let t = std.f32.tan(FOV * 0.5)
+    let sx = 1.0 / (t * c.aspect)
+    let sy = 1.0 / t
+    let near: f32 = 4.0
+    let far: f32 = 200.0
+    let za = -(far + near) / (far - near)
+    let zb = -2.0 * far * near / (far - near)
+    // view = rotate(tilt) * translate(-eye)
+    let vy = -(co * ey - s * ez)
+    let vz = -(s * ey + co * ez)
+    let out: Vec<f32> = [
+        sx, 0.0, 0.0, 0.0
+        0.0, sy * co, za * s, -s
+        0.0, -sy * s, za * co, -co
+        -sx * ex, sy * vy, za * vz + zb, -vz
+    ]
+    move out
+}

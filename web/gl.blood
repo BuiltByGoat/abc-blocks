@@ -1,0 +1,25 @@
+/// The browser, as two foreign services. `web/host.js` implements each symbol in a line or two.
+namespace blocks.web
+
+pub extern service Gl {
+    fn program(vs: [u8], fs: [u8]) -> u32 = "gl_program";
+    fn use_program(p: u32) = "gl_use";
+    /// `kind` is the component count of a float vector array, or 16 for a matrix.
+    fn floats(name: [u8], kind: u32, xs: [f32]) = "gl_floats";
+    /// `layout` 0: position + normal (6 floats); 1: flat corner (2 floats).
+    fn mesh(verts: [f32], idx: [u32], layout: u32) -> u32 = "gl_mesh";
+    fn draw(mesh: u32) = "gl_draw";
+    /// Single-channel mipmapped texture, bound to unit 0.
+    fn image(w: u32, h: u32, px: [u8]) -> u32 = "gl_image";
+    fn begin() = "gl_begin";
+    /// Depth test, depth write, alpha blending.
+    fn state(depth: bool, write: bool, blend: bool) = "gl_state";
+}
+
+pub extern service Page {
+    fn sfx(id: u32, gain: f32, rate: f32, pan: f32) = "host_sfx";
+    fn say(text: [u8]) = "host_say";
+    fn pcm(slot: u32, mono: [f32]) = "host_pcm";
+    fn hud(mode: u32, score: u32, stars: u32, words: u32, target: u32, filled: u32, done: u32, count: u32) = "host_hud";
+    fn word(word: [u8], clue: [u8]) = "host_word";
+}

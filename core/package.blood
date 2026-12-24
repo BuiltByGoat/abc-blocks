@@ -1,0 +1,3 @@
+/// `blocks`: the ABC Block Game except the browser. Physics, game rules, letter shapes,
+/// block mesh, synthesized sound and tests all live here.
+Package { name: "blocks" }
