@@ -11,6 +11,9 @@ python3 - <<'PY'
 import base64, pathlib
 wasm = base64.b64encode(pathlib.Path("build/blocks.wasm").read_bytes()).decode()
 js = pathlib.Path("web/host.js").read_text()
+voice = base64.b64encode(pathlib.Path("web/voice.mp3").read_bytes()).decode()
+cues = pathlib.Path("web/voice-cues.json").read_text().strip()
+js = f'const VOICE = "{voice}";\nconst VOICE_CUES = {cues};\n{js}' 
 page = pathlib.Path("web/page.html").read_text()
 out = page.replace("/*SCRIPT*/", f'const WASM = "{wasm}";\n{js}')
 pathlib.Path("dist/index.html").write_text(out)

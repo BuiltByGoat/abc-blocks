@@ -16,7 +16,7 @@ const table = [null];
 const keep = (o) => table.push(o) - 1;
 let prog = null;
 
-// Sound: mono buffers baked by Blood; speech through the browser's own voice.
+// Sound: mono buffers baked by Blood; speech from the browser or the embedded voice bank.
 const pcm = [];
 let ac = null, out = null, buffers = [], muted = false;
 const spoken = [];
@@ -30,6 +30,7 @@ function wake() {
     buffers = pcm.map((s) => { const b = ac.createBuffer(1, s.length, 44100); b.copyToChannel(s, 0); return b; });
   }
   if (ac.state === "suspended") ac.resume().catch(() => {});
+  loadBank();
 }
 function sfx(id, gain, rate, pan) {
   if (muted || !ac || !buffers[id]) return;
@@ -42,18 +43,88 @@ function sfx(id, gain, rate, pan) {
   else g.connect(out);
   s.start();
 }
+// Speech: the browser's own voice when it has one and actually starts talking; otherwise the
+// embedded Piper voice bank (VOICE sprite + VOICE_CUES [startMs, lengthMs]), played as clip sequences.
+let bank = null, bankTried = false, voiceNodes = [], turn = 0, nativeOk = false;
+const synth = "speechSynthesis" in window && !!window.SpeechSynthesisUtterance;
+function loadBank() {
+  if (bankTried || !ac) return;
+  bankTried = true;
+  const bytes = Uint8Array.from(atob(VOICE), (c) => c.charCodeAt(0));
+  ac.decodeAudioData(bytes.buffer).then((b) => { bank = b; }, () => {});
+}
+function spellClip(w) {
+  const t = w[0] + w.slice(1).toLowerCase();
+  return VOICE_CUES["S" + w] ? "S" + w : "W" + t;
+}
+// Splits a spoken line from Blood into voice-bank clips.
+function clipsFor(line) {
+  let m;
+  if ((m = /^([A-Z]) is for (\w+)$/.exec(line))) return ["L" + m[1], "P_isfor", "W" + m[2]];
+  if ((m = /^Yes! ([A-Z]) is for (\w+)$/.exec(line))) return ["P_yes", "L" + m[1], "P_isfor", "W" + m[2]];
+  if ((m = /^Find the letter ([A-Z])$/.exec(line))) return ["P_findletter", "L" + m[1]];
+  if ((m = /^That is ([A-Z])\. Find ([A-Z])$/.exec(line))) return ["P_thatis", "L" + m[1], "P_find", "L" + m[2]];
+  if ((m = /^Spell ([A-Z]+)$/.exec(line))) return ["P_spell", spellClip(m[1])];
+  if ((m = /^([A-Z]+)! You spelled \1!$/.exec(line))) return [spellClip(m[1]), "P_youspelled", spellClip(m[1])];
+  if (/^[A-Z]$/.test(line)) return ["L" + line];
+  return [];
+}
+function stopVoice() {
+  turn++;
+  for (const n of voiceNodes) { try { n.stop(); } catch { /* already ended */ } }
+  voiceNodes = [];
+  if (synth) try { speechSynthesis.cancel(); } catch { /* ignore */ }
+}
+function playBank(line, mine, tries = 0) {
+  if (mine !== turn || muted) return;
+  wake();
+  loadBank();
+  if (!ac) return;
+  if (!bank) {
+    // Decoding takes a moment on first use; retry briefly.
+    if (tries < 40) setTimeout(() => playBank(line, mine, tries + 1), 50);
+    return;
+  }
+  let t = ac.currentTime + 0.02;
+  for (const k of clipsFor(line)) {
+    const cue = VOICE_CUES[k];
+    if (!cue) continue;
+    const n = ac.createBufferSource();
+    n.buffer = bank;
+    n.connect(out);
+    n.onended = () => { voiceNodes = voiceNodes.filter((x) => x !== n); };
+    n.start(t, cue[0] / 1000, cue[1] / 1000);
+    voiceNodes.push(n);
+    t += cue[1] / 1000 + 0.08;
+  }
+}
 function say(line) {
   spoken.push(line);
   if (spoken.length > 20) spoken.shift();
-  if (muted || !("speechSynthesis" in window) || !window.SpeechSynthesisUtterance) return;
+  stopVoice();
+  if (muted) return;
+  const mine = turn;
+  let voices = [];
+  if (synth) try { voices = speechSynthesis.getVoices(); } catch { /* no voices */ }
+  if (!voices.length) return playBank(line, mine);
+  let started = false;
+  const fallback = () => {
+    if (started || mine !== turn) return;
+    started = true;
+    try { speechSynthesis.cancel(); } catch { /* ignore */ }
+    playBank(line, mine);
+  };
   try {
-    speechSynthesis.cancel();
     // Lone capitals are read as letter names; words are lowered so they are not spelled out.
     const u = new SpeechSynthesisUtterance(line.replace(/\b[A-Z]{2,}\b/g, (w) => w.toLowerCase()));
     u.rate = 0.9;
     u.pitch = 1.1;
+    u.onstart = () => { if (mine === turn) { started = true; nativeOk = true; } };
+    u.onerror = fallback;
     speechSynthesis.speak(u);
-  } catch { /* speech is a bonus; the game plays without it */ }
+    // A voice list that never speaks (or a stuck queue) falls back to the embedded bank.
+    setTimeout(() => { if (!nativeOk || !started) fallback(); }, 150);
+  } catch { fallback(); }
 }
 
 // Heads-up display, redrawn only when Blood reports a change.
@@ -203,7 +274,7 @@ async function main() {
   $("sound").addEventListener("click", () => {
     muted = !muted;
     wake();
-    if (muted && "speechSynthesis" in window) speechSynthesis.cancel();
+    if (muted) stopVoice();
     $("sound").textContent = muted ? "\u{1F507} Sound Off" : "\u{1F50A} Sound On";
     $("sound").setAttribute("aria-pressed", String(!muted));
     sfx(4, 0.6, 1, 0);
@@ -225,6 +296,7 @@ async function main() {
     state, spoken,
     get muted() { return muted; },
     get audio() { return { context: ac?.state ?? "none", buffers: buffers.length }; },
+    get voice() { return { bank: bank ? { seconds: bank.duration, rate: bank.sampleRate } : null, playing: voiceNodes.length, clips: clipsFor }; },
     blocks: () => Array.from({ length: state.count }, (_, i) => {
       const f = (k) => X.abc_probe(H, i, k, 0);
       return { letter: letterOf(f(2)), x: f(3), y: f(4), ghost: !!f(5), ...toPage(f(0), f(1)) };
